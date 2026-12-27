@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>한밤의 모닥불</title>
+<link rel="preload" as="image" href="tex/bark1.jpg">
+<link rel="preload" as="image" href="tex/wood.jpg">
+<link rel="preload" as="image" href="tex/rock.jpg">
+<link rel="preload" as="image" href="tex/dirt.jpg">
+<link rel="preload" as="image" href="tex/bark2.jpg">
+<link rel="preload" as="image" href="tex/leaves.jpg">
+<link rel="preload" as="image" href="tex/burnt.jpg">
+<meta name="claude:search" content="어두운 밤, 실시간으로 타오르는 3D 모닥불 앞에 앉아 쉬는 페이지. 성냥으로 불을 붙이고, 장작을 끌어다 넣고, 뒤적이고, 바람을 불어 넣으며 타닥거리는 소리를 듣는다. 명상 타이머와 호흡 안내가 있다. Realistic campfire simulator, fireplace ambience, relaxation and meditation, bonfire sounds.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&display=swap">
+<style>
+:root{color-scheme:dark;--ink:#e9dfd2;--dim:#a99c8c;--line:#4a3e33;--panel:#14100d;--ember:#f08a45}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:#000;color:var(--ink);font:16px/1.6 "Gowun Batang","Nanum Myeongjo","Apple SD Gothic Neo",serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas.hold{cursor:grabbing}canvas.log{cursor:pointer}
+button{font:inherit;color:inherit;background:none;border:0;min-height:44px;padding:8px 14px;cursor:pointer;border-radius:6px}
+button:hover{color:#fff}button:disabled{color:#6d6257;cursor:default}
+:focus-visible{outline:2px solid var(--ember);outline-offset:2px}
+#hud{position:fixed;inset:auto 0 0;padding:56px max(16px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));display:flex;flex-direction:column;align-items:center;gap:10px;pointer-events:none;transition:opacity .9s;background:linear-gradient(transparent,rgba(0,0,0,.72))}
+#hud>*{pointer-events:auto}
+.idle #hud{opacity:0}.idle #hud>*{pointer-events:none}.idle canvas{cursor:none}
+#hud:focus-within{opacity:1}
+#say{margin:0;min-height:1.6em;color:var(--dim);text-align:center;transition:opacity .5s;text-wrap:balance}
+nav{display:flex;flex-wrap:wrap;justify-content:center;gap:2px 4px}
+#light{border:1px solid var(--ember);color:#ffd9bd;padding-inline:20px}#light:hover{background:#3a1e0e}
+#light[hidden]+*{margin-left:0}
+section{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:128px;width:min(320px,calc(100vw - 32px));background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px 20px 20px;display:none}
+section.on{display:block}
+h2{font-size:18px;font-weight:700;margin:0 0 10px}
+label{display:grid;grid-template-columns:76px 1fr;align-items:center;min-height:44px;gap:12px}
+label.ck{grid-template-columns:24px 1fr}
+input[type=range]{width:100%;accent-color:var(--ember);height:28px}input[type=checkbox]{width:20px;height:20px;accent-color:var(--ember);margin:0}
+.row{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px}
+.row button{border:1px solid var(--line);padding:6px 0}.row button[aria-pressed=true]{border-color:var(--ember);color:#ffd9bd;background:#2a170c}
+.go{width:100%;border:1px solid var(--ember);color:#ffd9bd;margin-top:10px}.go:hover{background:#3a1e0e}
+#breath{position:fixed;left:0;right:0;top:max(9vh,28px);text-align:center;font-size:24px;color:#dccdbb;opacity:0;pointer-events:none;transition:opacity 1.6s;margin:0}
+#left{position:fixed;top:max(16px,env(safe-area-inset-top));right:max(18px,env(safe-area-inset-right));color:var(--dim);margin:0;font-variant-numeric:tabular-nums;transition:opacity .9s}
+.idle #left{opacity:0}
+#load{position:fixed;inset:0;display:grid;place-content:center;text-align:center;background:#000;color:var(--dim);padding:24px;transition:opacity 1.6s;z-index:3}
+#load h1{font-size:34px;line-height:1.15;font-weight:400;color:var(--ink);margin:0 0 10px}#load p{margin:0;max-width:34em}
+#load.off{opacity:0;pointer-events:none}
+@media(max-width:560px){button{padding:8px 10px}section{bottom:176px}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="밤에 타오르는 모닥불. 끌면 시점이 돌고, 불을 누르면 뒤적입니다."></canvas>
+<p id="breath" aria-live="polite"></p>
+<p id="left"></p>
+<div id="hud">
+  <p id="say" role="status"></p>
+  <nav aria-label="모닥불 조작">
+    <button id="light">불 붙이기</button>
+    <button id="add">장작 넣기</button>
+    <button id="poke">뒤적이기</button>
+    <button id="blow">바람 불기</button>
+    <button id="water">물 붓기</button>
+    <button id="snd" aria-expanded="false">소리</button>
+    <button id="med" aria-expanded="false">명상</button>
+    <button id="fs">전체 화면</button>
+  </nav>
+</div>
+<section id="psnd" aria-label="소리 조절">
+  <h2>소리</h2>
+  <label>모닥불<input id="v-fire" type="range" min="0" max="1.4" step=".01"></label>
+  <label>풀벌레<input id="v-night" type="range" min="0" max="1.4" step=".01"></label>
+  <label>밤바람<input id="v-wind" type="range" min="0" max="1.4" step=".01"></label>
+</section>
+<section id="pmed" aria-label="명상">
+  <h2>명상</h2>
+  <div class="row" id="mins"></div>
+  <label class="ck"><input id="o-breath" type="checkbox" checked>호흡 안내 보기</label>
+  <label class="ck"><input id="o-keep" type="checkbox" checked>장작을 알아서 넣기</label>
+  <button class="go" id="go">명상 시작</button>
+</section>
+<div id="load"><h1>한밤의 모닥불</h1><p id="msg">장작을 쌓고 있어요</p></div>
+<script src="js/gl.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/world.js"></script>
+<script src="js/materials.js"></script>
+<script src="js/scene.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
