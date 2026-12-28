@@ -1,6 +1,6 @@
 // 모닥불 소리 합성: 낮게 우는 불길, 쉭 하는 김, 탁탁 튀는 장작
 const Sound = (() => {
-  let ac, master, bus = {}, bank = {}, src = {}, ready = false, next = 0, excite = 0, lap = 0;
+  let ac, master, bus = {}, bank = {}, src = {}, ready = false, next = 0, excite = 0, lap = 0, last = 0, seen = 0, now = null;
   const vol = { fire: .85, night: .35, wind: .25 };
   const R = (a, b) => a + Math.random() * (b - a);
 
@@ -55,20 +55,26 @@ const Sound = (() => {
     });
   }
   function noiseLoop(sec, color) {
-    return render(sec, (d, sr, c, n) => {
+    const cut = Math.floor(ac.sampleRate * .5), long = render(sec + .5, (d, sr, c, n) => {
       let b0 = 0, b1 = 0, b2 = 0, br = 0;
       for (let i = 0; i < n; i++) { const w = Math.random() * 2 - 1; if (color === 'white') d[i] = w; else if (color === 'pink') { b0 = .99765 * b0 + w * .099046; b1 = .963 * b1 + w * .2965164; b2 = .57 * b2 + w * 1.0526913; d[i] = b0 + b1 + b2 + w * .1848; } else { br = br * .9975 + w * .05; d[i] = br; } }
-      const f = Math.floor(sr * .5); for (let i = 0; i < f; i++) { const t = i / f; d[i] = d[i] * Math.sqrt(t) + d[n - f + i] * Math.sqrt(1 - t); }
+      // 끝에 남는 0.5초를 앞머리에 겹쳐, 되돌아가는 지점이 이어지게 한다
+      const f = cut; for (let i = 0; i < f; i++) { const t = i / f; d[i] = d[i] * Math.sqrt(t) + d[n - f + i] * Math.sqrt(1 - t); }
       let m = 0; for (const v of d) m = Math.max(m, Math.abs(v)); for (let i = 0; i < n; i++) d[i] *= .9 / m;
     }, 2);
+    const out = ac.createBuffer(2, long.length - cut, ac.sampleRate); for (let c = 0; c < 2; c++) out.copyToChannel(long.getChannelData(c).subarray(0, long.length - cut), c); return out;
   }
   // 공터의 짧은 울림
   function space() { return render(1.1, (d, sr, c, n) => { let lp = 0; for (let k = 0; k < 26; k++) d[Math.floor(R(.003, .07) * sr)] += R(-.16, .16); for (let i = 0; i < n; i++) { const t = i / sr; lp += ((Math.random() * 2 - 1) - lp) * (.5 * Math.exp(-t * 3) + .05); d[i] += lp * Math.exp(-t * 7.5) * .10; } }, 2); }
 
-  // 귀뚜라미 한 마리의 울음 반복
+  // 귀뚜라미 한 마리: 울음 간격과 세기가 매번 다르고, 가끔 한참 쉰다
   function cricket(f, pulses, rate, gap) {
-    const len = pulses * rate + gap;
-    return render(len, (d, sr) => { for (let p = 0; p < pulses; p++) { const s = p * rate, w = rate * .62; for (let i = 0; i < w * sr; i++) { const t = i / sr, e = Math.pow(Math.sin(Math.PI * t / w), 1.4), q = Math.floor((s + t) * sr); if (q < d.length) d[q] = (Math.sin(6.283 * f * (1 - .012 * t / w) * t) + .10 * Math.sin(6.283 * 2 * f * t)) * e * (.55 + .45 * Math.min(1, p / 2)); } } });
+    return render(R(19, 27), (d, sr, c, n) => {
+      for (let s = R(0, gap); s < n / sr - pulses * rate * 1.3; s += pulses * rate + gap * R(.7, 1.6) + (Math.random() < .12 ? R(1.5, 4) : 0)) {
+        const amp = R(.55, 1), ff = f * R(.992, 1.008), w = rate * .8;
+        for (let p = 0; p < pulses; p++) for (let i = 0, q = Math.floor((s + p * rate) * sr); i < w * sr && q + i < n; i++) { const t = i / sr, e = Math.pow(Math.sin(Math.PI * t / w), 2); d[q + i] += Math.sin(6.283 * ff * (1 - .012 * t / w) * t) * e * amp * (.55 + .45 * Math.min(1, p / 2)); }
+      }
+    });
   }
 
   const node = (t, o = {}) => { const n = ac['create' + t](); for (const k in o) n[k] instanceof AudioParam ? n[k].value = o[k] : n[k] = o[k]; return n; };
@@ -77,9 +83,12 @@ const Sound = (() => {
 
   function start() {
     if (ac) { ac.resume(); return; }
-    ac = new (window.AudioContext || window.webkitAudioContext)(); ac.resume();
+    // 대화용 최소 지연 대신 여유 있는 버퍼를 써서 컴퓨터가 바빠도 끊기지 않게 한다
+    ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: .05 }); ac.resume();
     master = node('Gain', { gain: .0001 });
-    const comp = node('DynamicsCompressor', { threshold: -14, knee: 18, ratio: 3, attack: .002, release: .18 });
+    // 큰 소리가 날 때 바탕 소리까지 눌리지 않도록, 봉우리만 그 순간 둥글린다
+    const curve = new Float32Array(2049); for (let i = 0; i < 2049; i++) { const x = i / 1024 - 1, y = Math.abs(x); curve[i] = Math.sign(x) * (y < .5 ? y : .5 + .45 * Math.tanh((y - .5) / .45)); }
+    const comp = node('WaveShaper', { curve, oversample: '2x' });
     chain(master, comp, ac.destination); master.gain.setTargetAtTime(.9, ac.currentTime, .5);
     const rev = node('Convolver', { buffer: space() }); chain(rev, node('Gain', { gain: .55 }), master);
     for (const k of ['fire', 'night', 'wind']) { bus[k] = node('Gain', { gain: vol[k] }); bus[k].connect(master); }
@@ -91,7 +100,7 @@ const Sound = (() => {
     src.bed = layer(bed(13, 85), 1, 'highpass', 500, .3, bus.dry); src.wind1 = layer(pink, .6, 'bandpass', 380, .8, bus.wind); src.wind2 = layer(pink, .83, 'bandpass', 900, 1.1, bus.wind); src.windL = layer(brown, .7, 'lowpass', 140, .3, bus.wind); src.windL.g.gain.value = .35;
     // 거리와 위치가 다른 풀벌레 여러 마리
     [[4350, 3, .042, .52, -.7, .030], [4620, 4, .036, .71, .55, .022], [4180, 3, .046, .93, .15, .012], [4900, 2, .040, .60, -.3, .010], [5250, 26, .017, 1.9, .85, .010], [3900, 3, .050, 1.25, -.95, .012]].forEach(([f, p, r, g, pan, a]) => { const s = loop(cricket(f, p, r, g), R(.98, 1.02)); const pn = node('StereoPanner', { pan }), gn = node('Gain', { gain: a }), lp = node('BiquadFilter', { type: 'lowpass', frequency: 6500 }); chain(s, lp, gn, pn, bus.night); const l = node('Oscillator', { frequency: R(.02, .06) }), lg = node('Gain', { gain: a * .6 }); chain(l, lg, gn.gain); l.start(); pn.connect(rev); });
-    ready = true; next = ac.currentTime + .1;
+    ready = true; next = ac.currentTime + .1; last = ac.currentTime; setInterval(tick, 100);
   }
   function shot(b, { gain = 1, pan = 0, rate = 1, at = 0, dst, lp } = {}) {
     if (!ready) return; const s = node('BufferSource', { buffer: b, playbackRate: rate }), g = node('Gain', { gain }), p = node('StereoPanner', { pan: Math.max(-1, Math.min(1, pan)) });
@@ -99,20 +108,25 @@ const Sound = (() => {
   }
   const pick = a => a[Math.floor(Math.random() * a.length)];
 
-  // 매 프레임: level 0..1 불길, ember 0..1 숯불
-  function update(dt, level, ember, gust, wet, onPop) {
-    if (!ready) return; const t = ac.currentTime, set = (p, v, k = .06) => p.setTargetAtTime(v, t, k);
+  // 매 프레임에는 불의 상태만 적어 둔다 (level 0..1 불길, ember 0..1 숯불)
+  function update(dt, level, ember, gust, wet, onPop) { now = { level, ember, gust, wet, onPop }; if (ready) seen = ac.currentTime; }
+
+  // 소리는 화면과 따로 0.1초마다 앞날을 예약한다. 화면이 밀리거나 탭이 가려져도 비지 않는다
+  function tick() {
+    if (!ready || !now || ac.state !== 'running') return; const t = ac.currentTime, dt = Math.min(.25, t - last), set = (p, v, k = .15) => p.setTargetAtTime(v, t, k); last = t;
+    if (t - seen > .6) { now.wet *= .6; now.gust *= .6; }
+    const { level, ember, gust, wet, onPop } = now, ahead = document.hidden ? 1.8 : .5;
     // 불길이 펄럭이는 느린 요동
-    lap += (Math.random() - .5) * dt * 26 - lap * dt * 3.4; const w = Math.max(0, 1 + lap * .55), L = Math.min(1, level);
+    lap = lap * Math.exp(-dt * 1.6) + (Math.random() - .5) * Math.sqrt(dt) * 1.1; const w = Math.max(.6, 1 + lap * .4), L = Math.min(1, level);
     set(src.roar.g.gain, .24 * Math.pow(L, .8) * w * (1 + gust)); set(src.roar.fl.frequency, 170 + 170 * L * w + gust * 160);
-    set(src.flut.g.gain, .085 * L * w * w * (1 + gust * 1.6), .04); set(src.breath.g.gain, .032 * L * w * (1 + gust * 2.5), .05);
-    set(src.bed.g.gain, .10 * Math.pow(L, .7) + .05 * ember, .3); set(src.hiss.g.gain, .0065 * L + .0022 * ember + gust * .010); set(src.sizz.g.gain, .003 * L * (Math.random() < .06 ? 3 : 1) + wet * .16, wet > .1 ? .04 : .25);
+    set(src.flut.g.gain, .30 * Math.pow(L, .7) * w * (1 + gust * 1.2)); set(src.breath.g.gain, .165 * Math.pow(L, .7) * w + .018 * ember + gust * .09);
+    set(src.bed.g.gain, .24 * Math.pow(L, .6) + .14 * ember, .3); set(src.hiss.g.gain, .016 * Math.pow(L, .7) + .006 * ember + gust * .012); set(src.sizz.g.gain, .005 * L + wet * .16, wet > .1 ? .08 : .3);
     const br = .5 + .5 * Math.sin(t * .11) * Math.sin(t * .043 + 1); set(src.wind1.g.gain, .05 + .20 * br * br, .8); set(src.wind1.fl.frequency, 300 + 260 * br, .8); set(src.wind2.g.gain, .05 * br * br * br, .9);
     // 튀는 소리: 한 번 튀면 잠시 더 잘 튄다 (군집을 이루는 불규칙 사건)
-    excite *= Math.exp(-dt * 2.6);
-    while (next < t + .12) {
-      const lam = (1.1 + 8.5 * L + 2.6 * ember) * (L + ember > .02 ? 1 : 0) * (.35 + excite); if (lam <= 0) { next = t + .3; break; }
-      next += -Math.log(1 - Math.random()) / Math.max(.4, lam); const u = Math.random(), a = Math.exp(R(-1, 1) * 1.15 + (Math.random() + Math.random() - 1) * .9), pan = R(-.45, .45);
+    next = Math.max(next, t + .02);
+    while (next < t + ahead) {
+      const lam = (1.1 + 8.5 * L + 2.6 * ember) * (L + ember > .02 ? 1 : 0) * (.35 + excite); if (lam <= 0) { next = t + ahead; break; }
+      const wait = -Math.log(1 - Math.random()) / Math.max(.4, lam); next += wait; excite *= Math.exp(-wait * 2.6); const u = Math.random(), a = Math.exp(R(-1, 1) * 1.15 + (Math.random() + Math.random() - 1) * .9), pan = R(-.45, .45);
       if (L + ember < .03) continue;
       if (u < .70) shot(pick(bank.c0), { gain: .13 * a, pan, rate: R(.7, 1.35), at: next }); else if (u < .955) { shot(pick(bank.c1), { gain: .27 * a, pan, rate: R(.7, 1.3), at: next }); excite += .35; }
       else { shot(pick(bank.c2), { gain: .52 * Math.min(a, 1.9), pan, rate: R(.75, 1.25), at: next }); excite += 1.5; if (onPop) setTimeout(onPop, Math.max(0, (next - t) * 1000), a, pan); }
@@ -132,5 +146,5 @@ const Sound = (() => {
   };
   function setVol(k, v) { vol[k] = v; if (ready) bus[k].gain.setTargetAtTime(v, ac.currentTime, .1); }
   function mute(m) { if (ready) master.gain.setTargetAtTime(m ? 0 : .9, ac.currentTime, .15); }
-  return { start, update, fx: new Proxy(fx, { get: (o, k) => (...a) => ready && o[k] && o[k](...a) }), setVol, vol, mute, get ready() { return ready; }, get ac() { return ac; }, get _master() { return master; } };
+  return { start, update, tick, fx: new Proxy(fx, { get: (o, k) => (...a) => ready && o[k] && o[k](...a) }), setVol, vol, mute, get ready() { return ready; }, get ac() { return ac; }, get _master() { return master; } };
 })();
